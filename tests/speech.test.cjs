@@ -1,0 +1,203 @@
+// Tests js/speech.js in Chromium against a scripted fake SpeechRecognition / speechSynthesis
+// that reproduces Safari-style event sequences. Run: node tests/speech.test.cjs
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+
+const root = path.join(__dirname, '..');
+const server = http.createServer((req, res) => {
+  const f = path.join(root, decodeURIComponent(req.url.split('?')[0]));
+  if (!f.startsWith(root) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); return res.end(); }
+  const type = f.endsWith('.js') || f.endsWith('.mjs') ? 'text/javascript' : f.endsWith('.html') ? 'text/html' : 'application/octet-stream';
+  res.writeHead(200, { 'content-type': type });
+  fs.createReadStream(f).pipe(res);
+});
+
+// Runs in the page before any script: fake engines driven by window.__script.
+const FAKES = () => {
+  window.__script = [];
+  window.__recCount = 0;
+  class FakeRec {
+    constructor() { this.n = ++window.__recCount; this.sc = window.__script.shift() || { events: [] }; this.timers = []; this.stopped = false; }
+    start() {
+      if (this.sc.throwOnStart) throw new Error('InvalidStateError');
+      const at = (ms, fn) => this.timers.push(setTimeout(fn, ms));
+      at(20, () => this.onstart && this.onstart());
+      for (const ev of this.sc.events) {
+        at(ev.t, () => {
+          if (this.dead) return;
+          if (ev.type === 'result') {
+            const results = ev.results.map(([text, isFinal]) => Object.assign([{ transcript: text, confidence: 0.9 }], { isFinal }));
+            this.onresult && this.onresult({ results, resultIndex: 0 });
+          } else if (ev.type === 'error') { this.onerror && this.onerror({ error: ev.error }); }
+          else if (ev.type === 'end') { this.dead = true; this.onend && this.onend(); }
+          else if (ev.type === 'speechstart') { this.onspeechstart && this.onspeechstart(); }
+        });
+      }
+    }
+    stop() {
+      if (this.stopped) return; this.stopped = true;
+      if (this.sc.ignoreStop) return; // Safari sometimes never ends
+      setTimeout(() => {
+        if (this.dead) return;
+        if (this.sc.finalOnStop) {
+          const results = [Object.assign([{ transcript: this.sc.finalOnStop, confidence: 0.9 }], { isFinal: true })];
+          this.onresult && this.onresult({ results, resultIndex: 0 });
+        }
+        this.dead = true; this.onend && this.onend();
+      }, 120);
+    }
+    abort() { this.dead = true; this.timers.forEach(clearTimeout); }
+  }
+  window.webkitSpeechRecognition = FakeRec;
+  window.SpeechRecognition = undefined;
+
+  window.__tts = { mode: 'normal', spoken: [] };
+  const synth = {
+    speaking: false, pending: false, paused: false,
+    getVoices: () => [
+      { name: 'Samantha', lang: 'en-US', voiceURI: 'com.apple.voice.compact.en-US.Samantha', localService: true },
+      { name: 'Aaron', lang: 'en-US', voiceURI: 'com.apple.voice.compact.en-US.Aaron', localService: true },
+      { name: 'Albert', lang: 'en-US', voiceURI: 'com.apple.speech.synthesis.voice.Albert', localService: true },
+      { name: 'Carmit', lang: 'he-IL', voiceURI: 'com.apple.voice.compact.he-IL.Carmit', localService: true },
+    ],
+    addEventListener() {},
+    speak(u) {
+      window.__tts.spoken.push({ text: u.text, lang: u.lang, voice: u.voice && u.voice.name, pitch: u.pitch });
+      const m = window.__tts.mode;
+      if (m === 'never-start') return;
+      setTimeout(() => { this.speaking = true; u.onstart && u.onstart(); }, 10);
+      const dur = 30 + u.text.length * 2;
+      setTimeout(() => { this.speaking = false; if (m !== 'no-onend') u.onend && u.onend(); }, dur);
+    },
+    cancel() { this.speaking = false; },
+    resume() {},
+  };
+  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  window.SpeechSynthesisUtterance = function (text) { this.text = text; };
+};
+
+(async () => {
+  await new Promise((r) => server.listen(0, r));
+  const port = server.address().port;
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(FAKES);
+  await page.goto(`http://localhost:${port}/index.html?nosw`, { waitUntil: 'domcontentloaded' });
+  await page.evaluate(async () => {
+    const m = await import('/js/speech.js');
+    window.__speech = m.createSpeech(() => ({ rate: 1 }));
+  });
+  const run = (script, opts) => page.evaluate(async ([script, opts]) => {
+    window.__script = script;
+    window.__recCount = 0;
+    const t0 = Date.now();
+    const exp = opts.expectWord ? (alts) => alts.some((a) => a.toLowerCase().includes(opts.expectWord)) : undefined;
+    const p = window.__speech.listen({ lang: 'en', startTimeoutMs: opts.start || 3000, maxMs: 8000, endSilenceMs: opts.endSilence || 600, expect: exp });
+    if (opts.abortAt) setTimeout(() => window.__speech.abort(), opts.abortAt);
+    const r = await p;
+    return { ...r, elapsed: Date.now() - t0, recs: window.__recCount, onsetRel: r.onsetAt ? r.onsetAt - t0 : null };
+  }, [script, opts]);
+
+  let r;
+  // 1. Interim results, then the speaker stops: we stop the recognizer after the end-silence.
+  r = await run([{ events: [
+    { t: 400, type: 'result', results: [['per', false]] },
+    { t: 600, type: 'result', results: [['performance', false]] },
+    { t: 800, type: 'result', results: [['performance bond', false]] },
+  ], finalOnStop: 'performance bond' }], {});
+  assert.equal(r.kind, 'speech'); assert.equal(r.alts[0], 'performance bond');
+  assert.ok(r.elapsed >= 1350 && r.elapsed < 2500, 'stops ~end-silence after last result: ' + r.elapsed);
+  assert.ok(r.onsetRel >= 0 && r.onsetRel < 400, 'onset compensates recognizer latency: ' + r.onsetRel);
+  console.log('1 interim+stop OK', r.elapsed, 'ms');
+
+  // 2. Recognizer ends by itself without speech ("no-speech"), second one hears the answer.
+  r = await run([
+    { events: [{ t: 500, type: 'error', error: 'no-speech' }, { t: 520, type: 'end' }] },
+    { events: [{ t: 300, type: 'result', results: [['accrual', true]] }, { t: 350, type: 'end' }] },
+  ], {});
+  assert.equal(r.kind, 'speech'); assert.equal(r.alts[0], 'accrual'); assert.equal(r.recs, 2);
+  console.log('2 restart after early end OK', r.elapsed, 'ms');
+
+  // 3. Silence for the whole window.
+  r = await run([{ events: [] }], { start: 1500 });
+  assert.equal(r.kind, 'silence'); assert.ok(r.elapsed >= 1500 && r.elapsed < 2600, 'silence elapsed ' + r.elapsed);
+  console.log('3 silence OK', r.elapsed, 'ms');
+
+  // 4. Permission refused.
+  r = await run([{ events: [{ t: 100, type: 'error', error: 'not-allowed' }, { t: 120, type: 'end' }] }], {});
+  assert.equal(r.kind, 'error'); assert.equal(r.error, 'not-allowed');
+  console.log('4 not-allowed OK');
+
+  // 5. Abort (pause button / page hidden) while listening.
+  r = await run([{ events: [] }], { start: 5000, abortAt: 400 });
+  assert.equal(r.kind, 'aborted'); assert.ok(r.elapsed < 1000);
+  console.log('5 abort OK', r.elapsed, 'ms');
+
+  // 6. Early stop when the expected answer is already in the interim result.
+  r = await run([{ events: [
+    { t: 300, type: 'result', results: [['work in', false]] },
+    { t: 500, type: 'result', results: [['work in progress', false]] },
+    { t: 3000, type: 'result', results: [['work in progress and more', false]] },
+  ] }], { expectWord: 'work in progress' });
+  assert.equal(r.kind, 'speech'); assert.ok(r.elapsed < 800, 'early stop ' + r.elapsed);
+  console.log('6 early match OK', r.elapsed, 'ms');
+
+  // 7. Recognizer ignores stop() and never fires onend: fallback timer resolves.
+  r = await run([{ events: [{ t: 300, type: 'result', results: [['skip', false]] }], ignoreStop: true }], {});
+  assert.equal(r.kind, 'speech'); assert.equal(r.alts[0], 'skip'); assert.ok(r.elapsed < 2500, 'fallback ' + r.elapsed);
+  console.log('7 missing onend OK', r.elapsed, 'ms');
+
+  // 8. Results split across several result objects are joined.
+  r = await run([{ events: [{ t: 300, type: 'result', results: [['deferred', true], [' revenue', false]] }, { t: 400, type: 'end' }] }], {});
+  assert.equal(r.alts[0], 'deferred revenue');
+  console.log('8 multi-result join OK');
+
+  // 9. start() throws once (previous recognizer still closing): retried.
+  r = await run([{ throwOnStart: true, events: [] }], { start: 1200 });
+  assert.ok(['silence', 'error'].includes(r.kind));
+  console.log('9 start throws ->', r.kind);
+
+  // 10. TTS: voices, Hebrew/English routing, novelty voices avoided, missing onend handled.
+  const tts = await page.evaluate(async () => {
+    window.__tts.spoken = [];
+    const t0 = Date.now();
+    await window.__speech.say([{ t: 'איך אומרים: ערבות ביצוע?', lang: 'he' }, { t: 'Performance bond.', lang: 'en', v: 'a' }, { t: 'What does accrual mean?', lang: 'en', v: 'q' }]);
+    const a = Date.now() - t0;
+    window.__tts.mode = 'no-onend';
+    const t1 = Date.now();
+    await window.__speech.say([{ t: 'No onend here.', lang: 'en' }]);
+    const b = Date.now() - t1;
+    window.__tts.mode = 'never-start';
+    const t2 = Date.now();
+    await window.__speech.say([{ t: 'Stuck synth.', lang: 'en' }]);
+    const c = Date.now() - t2;
+    window.__tts.mode = 'normal';
+    return { spoken: window.__tts.spoken, a, b, c };
+  });
+  assert.equal(tts.spoken[0].voice, 'Carmit');
+  assert.equal(tts.spoken[1].voice, 'Aaron');
+  assert.equal(tts.spoken[2].voice, 'Samantha');
+  assert.ok(!tts.spoken.some((s) => s.voice === 'Albert'), 'novelty voice avoided');
+  assert.ok(tts.b < 1500, 'missing onend recovered quickly: ' + tts.b);
+  assert.ok(tts.c >= 4900 && tts.c < 7000, 'never-started utterance times out: ' + tts.c);
+  console.log('10 TTS OK', tts.a, tts.b, tts.c);
+
+  // 11. abort() during speech returns aborted.
+  const ab = await page.evaluate(async () => {
+    const p = window.__speech.say([{ t: 'A long sentence that keeps going for a while so we can interrupt it in the middle of speaking.', lang: 'en' }, { t: 'second', lang: 'en' }]);
+    setTimeout(() => window.__speech.abort(), 60);
+    return p;
+  });
+  assert.equal(ab.aborted, true);
+  console.log('11 abort during speech OK');
+
+  assert.deepEqual(errors, []);
+  await browser.close();
+  server.close();
+  console.log('speech tests OK');
+})().catch((e) => { console.error(e); server.close(); process.exit(1); });
