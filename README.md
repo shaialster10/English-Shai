@@ -43,6 +43,7 @@
 ```bash
 node tests/text.test.mjs     # בדיקת תשובות ופקודות (109 בדיקות)
 node tests/sim.mjs           # סימולציה של שבועיים: בוקר וערב, לומד מדומה
+node tests/interrupt.test.mjs  # הפרעה (נעילת מסך, עצור, דלג, חזור) בכל נקודה בסשן
 node tests/speech.test.cjs   # מודול הדיבור מול מנוע זיהוי מדומה בסגנון Safari (דורש Playwright)
 ```
 

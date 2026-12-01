@@ -141,8 +141,8 @@ export class Session {
   async _run() {
     this._status({ phase: 'speaking' });
     try {
-      if (this.resumed) await this._say([he('ממשיכים מהמקום שעצרנו.')]);
-      else await this._say(this._greeting());
+      if (this.resumed) await this._sayInfo([he('ממשיכים מהמקום שעצרנו.')]);
+      else await this._sayInfo(this._greeting());
       while (!this.cur.ended) {
         this._tick();
         if (this.cur.activeMs >= this.cur.lengthMin * MIN) break;
@@ -157,7 +157,7 @@ export class Session {
         if (pick.fromSegment && this.cur.announced < this.cur.seg) {
           this.cur.announced = this.cur.seg;
           this.sounds.play('segment');
-          await this._say([he(SEG_LINE[this.segs[this.cur.seg].key])]);
+          await this._sayInfo([he(SEG_LINE[this.segs[this.cur.seg].key])]);
         }
         await this._runItem(pick.id);
       }
@@ -369,6 +369,15 @@ export class Session {
     this._status({ phase: 'speaking' });
     const r = await this.speech.say(segs);
     if (r && r.aborted && this.ext) await this._onExternal();
+  }
+
+  /** An informational line (greeting, segment change): an interruption just moves on. */
+  async _sayInfo(segs) {
+    try {
+      await this._say(segs);
+    } catch (e) {
+      if (!(e instanceof Restart) && !(e instanceof Skip)) throw e;
+    }
   }
 
   /** Listen once. Converts external commands / errors into control-flow exceptions. */
