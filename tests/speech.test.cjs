@@ -202,20 +202,34 @@ const FAKES = () => {
   assert.equal(ab.aborted, true);
   console.log('11 abort during speech OK');
 
-  // 12. Opening the mic must not cut the app's sentence: listen waits for speech to end.
+  // 12. The mic opens promptly: a stuck Safari "speaking" flag must not delay it,
+  //     but an utterance the app itself is still playing is allowed to finish.
   const w = await page.evaluate(async () => {
     await new Promise((r) => setTimeout(r, 1500)); // let timers from earlier fake utterances finish
-    window.__tts.cancels = 0;
-    window.__script = [{ events: [{ t: 200, type: 'result', results: [['ok', true]] }, { t: 250, type: 'end' }] }];
-    window.speechSynthesis.speaking = true;
-    setTimeout(() => { window.speechSynthesis.speaking = false; }, 600);
+    window.__script = [{ events: [{ t: 100, type: 'result', results: [['ok', true]] }, { t: 150, type: 'end' }] }];
+    window.speechSynthesis.speaking = true; // stuck flag, nothing actually playing
+    let opened = 0;
     const t0 = Date.now();
-    const r = await window.__speech.listen({ lang: 'en', startTimeoutMs: 2000 });
-    return { kind: r.kind, elapsed: Date.now() - t0, cancels: window.__tts.cancels };
+    await window.__speech.listen({ lang: 'en', startTimeoutMs: 2000, onOpen: () => { opened = Date.now() - t0; } });
+    window.speechSynthesis.speaking = false;
+    // now an utterance of our own still playing when listen() is called
+    await new Promise((r) => setTimeout(r, 900));
+    window.__tts.cancels = 0;
+    window.__script = [{ events: [{ t: 100, type: 'result', results: [['ok', true]] }, { t: 150, type: 'end' }] }];
+    window.__tts.spoken = [];
+    const sp = window.__speech.say([{ t: 'x'.repeat(150), lang: 'en' }]); // fake duration ~330 ms
+    while (!window.__tts.spoken.length) await new Promise((r) => setTimeout(r, 10)); // sentence has started
+    await new Promise((r) => setTimeout(r, 30));
+    let opened2 = 0;
+    const t1 = Date.now();
+    await window.__speech.listen({ lang: 'en', startTimeoutMs: 2000, onOpen: () => { opened2 = Date.now() - t1; } });
+    await sp;
+    return { opened, opened2, cancels: window.__tts.cancels };
   });
-  assert.equal(w.cancels, 0, 'no cancel while the app is still speaking');
-  assert.ok(w.elapsed >= 600, 'waited for speech to end: ' + w.elapsed);
-  console.log('12 listen waits for speech OK', w.elapsed, 'ms');
+  assert.ok(w.opened > 0 && w.opened < 300, 'stuck speaking flag does not delay the mic: ' + w.opened);
+  assert.ok(w.opened2 >= 150, 'own utterance allowed to finish first: ' + w.opened2);
+  assert.equal(w.cancels, 0, 'own utterance not cut');
+  console.log('12 prompt mic open OK', w.opened, 'ms (stuck flag),', w.opened2, 'ms (own speech)');
 
   // 13. After the mic closes: gap + silent pre-roll before the next sentence, only once.
   const g = await page.evaluate(async () => {

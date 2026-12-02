@@ -7,7 +7,7 @@ import { Scheduler, STAGES, STAGE_HE } from './scheduler.js';
 import { Session, greetingWord, localDay, decideKind } from './session.js';
 import { realClock, mockSpeech } from './mock.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const MOCK = params.has('mock');
@@ -113,6 +113,7 @@ function renderHome() {
 const RES_HE = {
   correct: 'נכון', 'hint-correct': 'נכון עם רמז', wrong: 'שגוי', dontknow: 'לא יודע', override: 'צדקתי (תוקן)',
   silence: 'שתיקה', skip: 'דילוג', repeated: 'חזר על המילה', 'not-heard': 'לא נשמע', 'known-claim': 'אני יודע',
+  partial: 'נשמע חלקית – נשאל שוב',
 };
 const EX_HE = { present: 'הצגה', recognize: 'זיהוי', retrieve: 'שליפה' };
 
@@ -120,8 +121,16 @@ function renderLog(last) {
   const box = $('#log');
   if (!last) { box.innerHTML = '<p class="muted">עוד אין סשנים.</p>'; return; }
   const rows = (store.progress.log || []).filter((e) => e.sid === last.id);
+  // For answers marked wrong, show what was expected under what was heard (to spot recognition errors).
+  const expected = (e) => {
+    if (!['wrong', 'dontknow', 'override', 'partial'].includes(e.res)) return '';
+    const it = items.find((x) => x.id === e.id);
+    if (!it) return '';
+    const want = e.ex === 'recognize' ? it.he : it.word;
+    return `<small class="muted" dir="auto">צפוי: ${esc(want)}</small>`;
+  };
   box.innerHTML = `<table><thead><tr><th>מילה</th><th>תרגיל</th><th>נשמע</th><th>תוצאה</th><th>זמן</th></tr></thead><tbody>${rows.map((e) => `
-    <tr class="r-${e.res}"><td dir="ltr">${esc(e.w)}</td><td>${EX_HE[e.ex] || ''}</td><td dir="auto">${esc(e.heard || '')}</td>
+    <tr class="r-${e.res}"><td dir="ltr">${esc(e.w)}</td><td>${EX_HE[e.ex] || ''}</td><td dir="auto">${esc(e.heard || '')}${expected(e) ? '<br>' + expected(e) : ''}</td>
     <td>${RES_HE[e.res] || esc(e.res)}</td><td>${e.rt != null ? (e.rt / 1000).toFixed(1) : ''}</td></tr>`).join('')}</tbody></table>`;
 }
 

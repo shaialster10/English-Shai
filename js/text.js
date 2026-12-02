@@ -287,6 +287,26 @@ export function matchHebrew(alts, item, bank) {
   return { ok: false, heard: alts[0] || '' };
 }
 
+/**
+ * True when the transcript is a fragment of a multi-word accepted answer: some of its words are
+ * there and nothing else (e.g. "שנצברה" for "הוצאה שנצברה", "bond" for "performance bond").
+ * Used to ask again instead of marking a cut-off answer wrong.
+ */
+export function isPartialAnswer(alts, item, lang) {
+  const targets = lang === 'he' ? heTargets(item) : enTargets(item);
+  for (const a of alts) {
+    const st = lang === 'he' ? heContent(a) : contentTokensEn(a).map(stemEn);
+    if (!st.length) continue;
+    for (const t of targets) {
+      const tt = lang === 'he' ? heContent(t) : contentTokensEn(t).map(stemEn);
+      if (tt.length < 2 || st.length >= tt.length) continue;
+      const eq = lang === 'he' ? heTokenMatch : (x, y) => x === y;
+      if (st.every((x) => tt.some((y) => eq(x, y)))) return true;
+    }
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- Commands
 
 export const COMMANDS = {

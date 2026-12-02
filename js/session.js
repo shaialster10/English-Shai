@@ -1,7 +1,7 @@
 // Session manager: plain code (no language model) that decides what comes next,
 // runs the voice exercises, handles voice commands, and saves after every item.
 // DOM-free so it can be simulated in Node with a mock speech engine and a virtual clock.
-import { matchEnglish, matchHebrew, detectCommand, normEn, lev } from './text.js';
+import { matchEnglish, matchHebrew, detectCommand, normEn, lev, isPartialAnswer } from './text.js';
 import { STUBBORN_FAILS } from './scheduler.js';
 
 const MIN = 60_000;
@@ -294,10 +294,11 @@ export class Session {
     return lev(wa, wb) <= 2;
   }
 
-  _choose(list) {
+  /** Prefer an item that is not the previous one and not similar to it; `allowPrev` as a last resort. */
+  _choose(list, allowPrev = false) {
     const prev = this.prevId;
     const cand = list.filter((id) => id !== prev);
-    return cand.find((id) => !this._similar(id, prev)) || cand[0] || null;
+    return cand.find((id) => !this._similar(id, prev)) || cand[0] || (allowPrev && list.includes(prev) ? prev : null);
   }
 
   _segmentPool(seg, now) {
@@ -338,11 +339,15 @@ export class Session {
     id = this._choose(this._segmentPool(seg, now));
     if (id) return { id, fromSegment: true };
     // 3. Learning steps due within a few minutes: pull them forward rather than wait in silence.
-    id = this._choose(this.sched.shortTermDue(now + 3 * MIN).filter((x) => !this._blocked(x, now)));
+    const soon = this.sched.shortTermDue(now + 3 * MIN).filter((x) => !this._blocked(x, now));
+    id = this._choose(soon);
     if (id) return { id, fromSegment: false };
     // 4. Last segment: any pending learning item that fits in the remaining time.
     if (this.cur.seg === this.segs.length - 1) {
       id = this._choose(this.sched.shortTermDue(now + this.remainingMs()));
+      if (id) return { id, fromSegment: false };
+      // Only the word we just asked is left: ask it again rather than end the drive early.
+      id = this._choose(soon, true);
       if (id) return { id, fromSegment: false };
     }
     return null;
@@ -384,17 +389,18 @@ export class Session {
   async _listen(lang, opts = {}) {
     for (;;) {
       this._status({ phase: 'opening', lang });
-      // "Your turn": the screen turns green, and for answer windows a short tone plays,
-      // at the moment the mic is really open (not before).
-      const onOpen = () => {
-        this._status({ phase: 'listening', lang });
-        if (opts.cue) this.sounds.play('turn', 0.02);
-      };
+      // "Your turn": a short tone right before the mic opens (playing audio while iOS is starting
+      // the recording can disturb it), then the screen turns green once the mic is really open.
+      if (opts.cue) {
+        const ms = this.sounds.play('turn', 0);
+        if (ms) await this.clock.sleep(Math.min(ms, 250));
+      }
+      const onOpen = () => this._status({ phase: 'listening', lang });
       const r = await this.speech.listen({
         lang,
         startTimeoutMs: opts.startTimeoutMs ?? this.settings.answerWindowMs,
         maxMs: opts.maxMs ?? 15_000,
-        endSilenceMs: opts.endSilenceMs ?? 1100,
+        endSilenceMs: opts.endSilenceMs ?? (lang === 'he' ? 1300 : 1100),
         expect: opts.expect,
         onOpen,
         ctx: opts.ctx,
@@ -627,6 +633,7 @@ export class Session {
     let qEnd = this.now();
     let silences = 0;
     let hinted = false;
+    let partialRetried = false;
     let windowMs = this.settings.answerWindowMs;
     for (let guard = 0; guard < 25; guard++) {
       try {
@@ -676,7 +683,16 @@ export class Session {
           case 'pause': await this._pauseMode(); needAsk = true; prefix = [he('ממשיכים:')]; continue;
           case 'finish': throw new Finish();
           case 'dontknow': return await this._onWrong(it, ex, { rt, hinted, r, dontknow: true });
-          default: return await this._onWrong(it, ex, { rt, hinted, r });
+          default:
+            // Only part of a correct answer was heard (often the start was cut off): ask again once, no penalty.
+            if (!partialRetried && isPartialAnswer(r.alts, it, lang)) {
+              partialRetried = true;
+              this._log({ id, w: it.word, ex, res: 'partial', heard: r.alts[0], alts: r.alts.slice(0, 3), raw: r.raw });
+              needAsk = true;
+              prefix = [he('לא שמעתי את כל התשובה. שוב:')];
+              continue;
+            }
+            return await this._onWrong(it, ex, { rt, hinted, r });
         }
       } catch (e) {
         if (e instanceof Restart) { needAsk = true; prefix = e.resumed ? [he('ממשיכים:')] : []; continue; }

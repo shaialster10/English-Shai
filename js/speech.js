@@ -256,12 +256,14 @@ export function createSpeech(getSettings, hooks = {}) {
   async function listen({ lang, startTimeoutMs = 7000, maxMs = 15000, endSilenceMs = 1100, expect, onOpen }) {
     if (!SR) return { kind: 'error', error: 'unsupported' };
     const myGen = gen;
-    // Never cut the app's own sentence to open the mic: let it finish (bounded).
-    for (let w = 0; synth && (synth.speaking || synth.pending) && w < 40; w++) {
+    // Open the mic as soon as our own sentence is over. Only wait for an utterance WE started
+    // (Safari's speechSynthesis.speaking flag can stay true after the audio ends, which used to
+    // delay the mic by seconds and cut off the start of the answer).
+    for (let w = 0; current && current.u && w < 15; w++) {
       await sleep(100);
       if (myGen !== gen) return { kind: 'aborted' };
     }
-    try { if (synth && (synth.speaking || synth.pending)) synth.cancel(); } catch { /* ignore */ }
+    if (current && current.u) current.cancel();
     const t0 = Date.now();
     let openAt = 0;
     const opened = () => { if (!openAt) { openAt = Date.now(); onOpen && onOpen(); } };
