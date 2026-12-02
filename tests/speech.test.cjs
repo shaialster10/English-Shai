@@ -68,9 +68,13 @@ const FAKES = () => {
       window.__tts.spoken.push({ text: u.text, lang: u.lang, voice: u.voice && u.voice.name, pitch: u.pitch });
       const m = window.__tts.mode;
       if (m === 'never-start') return;
-      setTimeout(() => { this.speaking = true; u.onstart && u.onstart(); }, 10);
-      const dur = 30 + u.text.length * 2;
-      setTimeout(() => { this.speaking = false; if (m !== 'no-onend') u.onend && u.onend(); }, dur);
+      // Realistic length: ~60 ms per character. The audio is audible until audioUntil.
+      const dur = 60 + u.text.length * 60;
+      const startAt = Date.now() + 10;
+      window.__tts.audioUntil = startAt + dur;
+      setTimeout(() => { if (m !== 'flag-broken') this.speaking = true; u.onstart && u.onstart(); }, 10);
+      if (m === 'early-onend') setTimeout(() => u.onend && u.onend(), 40); // "finished" right after starting
+      setTimeout(() => { this.speaking = false; if (m !== 'no-onend' && m !== 'early-onend') u.onend && u.onend(); }, 10 + dur);
     },
     cancel() { this.speaking = false; window.__tts.cancels = (window.__tts.cancels || 0) + 1; },
     resume() {},
@@ -189,7 +193,7 @@ const FAKES = () => {
   assert.equal(tts.spoken[1].voice, 'Aaron');
   assert.equal(tts.spoken[2].voice, 'Samantha');
   assert.ok(!tts.spoken.some((s) => s.voice === 'Albert'), 'novelty voice avoided');
-  assert.ok(tts.b < 1500, 'missing onend recovered quickly: ' + tts.b);
+  assert.ok(tts.b < 2500, 'missing onend recovered via the speaking flag: ' + tts.b);
   assert.ok(tts.c >= 4900 && tts.c < 7000, 'never-started utterance times out: ' + tts.c);
   console.log('10 TTS OK', tts.a, tts.b, tts.c);
 
@@ -217,7 +221,7 @@ const FAKES = () => {
     window.__tts.cancels = 0;
     window.__script = [{ events: [{ t: 100, type: 'result', results: [['ok', true]] }, { t: 150, type: 'end' }] }];
     window.__tts.spoken = [];
-    const sp = window.__speech.say([{ t: 'x'.repeat(150), lang: 'en' }]); // fake duration ~330 ms
+    const sp = window.__speech.say([{ t: 'x'.repeat(20), lang: 'en' }]); // fake duration ~1.3 s
     while (!window.__tts.spoken.length) await new Promise((r) => setTimeout(r, 10)); // sentence has started
     await new Promise((r) => setTimeout(r, 30));
     let opened2 = 0;
@@ -230,6 +234,35 @@ const FAKES = () => {
   assert.ok(w.opened2 >= 150, 'own utterance allowed to finish first: ' + w.opened2);
   assert.equal(w.cancels, 0, 'own utterance not cut');
   console.log('12 prompt mic open OK', w.opened, 'ms (stuck flag),', w.opened2, 'ms (own speech)');
+
+  // 14. iPhone: the speaking flag never reads true. The sentence must still play to the end
+  //     before the mic opens (this used to open the mic ~0.5 s into every sentence).
+  const fb = await page.evaluate(async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    window.__tts.mode = 'flag-broken';
+    window.__script = [{ events: [{ t: 100, type: 'result', results: [['ok', true]] }, { t: 150, type: 'end' }] }];
+    await window.__speech.say([{ t: 'What does accrual mean?', lang: 'en' }]);
+    const sayDone = Date.now();
+    let openAt = 0;
+    await window.__speech.listen({ lang: 'he', startTimeoutMs: 2000, onOpen: () => { openAt = Date.now(); } });
+    window.__tts.mode = 'normal';
+    return { sayEarly: window.__tts.audioUntil - sayDone, micAfterAudio: openAt - window.__tts.audioUntil };
+  });
+  assert.ok(fb.sayEarly <= 30, 'say() waits for the end of the sentence: ended ' + fb.sayEarly + ' ms early');
+  assert.ok(fb.micAfterAudio >= 300, 'mic opens only after the app stopped talking: ' + fb.micAfterAudio + ' ms after');
+  console.log('14 broken speaking flag OK, mic opened', fb.micAfterAudio, 'ms after the app finished');
+
+  // 15. "finished" event fires right after the start: not trusted before a minimum length.
+  const eo = await page.evaluate(async () => {
+    window.__tts.mode = 'early-onend';
+    const text = 'Say it: performance bond.';
+    const t0 = Date.now();
+    await window.__speech.say([{ t: text, lang: 'en' }]);
+    window.__tts.mode = 'normal';
+    return { ms: Date.now() - t0, min: text.length * 45 };
+  });
+  assert.ok(eo.ms >= eo.min, 'early "end" not trusted: ' + eo.ms + ' < ' + eo.min);
+  console.log('15 early end event OK', eo.ms, 'ms');
 
   // 13. After the mic closes: gap + silent pre-roll before the next sentence, only once.
   const g = await page.evaluate(async () => {

@@ -389,12 +389,8 @@ export class Session {
   async _listen(lang, opts = {}) {
     for (;;) {
       this._status({ phase: 'opening', lang });
-      // "Your turn": a short tone right before the mic opens (playing audio while iOS is starting
-      // the recording can disturb it), then the screen turns green once the mic is really open.
-      if (opts.cue) {
-        const ms = this.sounds.play('turn', 0);
-        if (ms) await this.clock.sleep(Math.min(ms, 250));
-      }
+      // "Your turn": the speech engine plays a short tone right before the mic opens (cue),
+      // and the screen turns green once the mic is really open (onOpen).
       const onOpen = () => this._status({ phase: 'listening', lang });
       const r = await this.speech.listen({
         lang,
@@ -403,6 +399,7 @@ export class Session {
         endSilenceMs: opts.endSilenceMs ?? (lang === 'he' ? 1300 : 1100),
         expect: opts.expect,
         onOpen,
+        cue: !!opts.cue,
         ctx: opts.ctx,
       });
       this._status({ phase: 'thinking' });
@@ -566,18 +563,16 @@ export class Session {
           await this._say(segs);
           phase = 3;
         }
-        // Phase 3: the learner repeats the word (one retry).
-        const expect = (alts) => matchEnglish(alts, it, this.items).ok;
-        for (let k = 0; k < 2 && !said; k++) {
-          if (k === 1) await this._say([en(it.word + '.')]);
-          const r = await this._listen('en', { startTimeoutMs: 6000, maxMs: 10_000, endSilenceMs: 900, expect, cue: true, ctx: { phase: 'present2', id } });
-          if (r.kind !== 'speech') continue;
+        // Phase 3: a window to say the word aloud. Not scored and no "correct" tone: right after the app
+        // has said the word, the mic could pick up the app's own voice and reward it.
+        const r = await this._listen('en', { startTimeoutMs: 5000, maxMs: 8000, endSilenceMs: 900, cue: true, ctx: { phase: 'present2', id } });
+        if (r.kind === 'speech') {
           heard = r.alts[0];
-          if (matchEnglish(r.alts, it, this.items).ok) { said = true; this.sounds.play('good'); break; }
+          said = true;
           const c = detectCommand(r.alts, ['skip', 'pause', 'finish', 'repeat']);
           if (c === 'finish') throw new Finish();
-          if (c === 'skip') break;
-          if (c === 'pause') { await this._pauseMode(); continue; }
+          if (c === 'pause') await this._pauseMode();
+          if (c === 'repeat') { phase = 2; continue; }
         }
         break;
       } catch (e) {
@@ -594,7 +589,7 @@ export class Session {
     if (!this.p.daily || this.p.daily.day !== day) this.p.daily = { day, newCount: 0 };
     this.p.daily.newCount++;
     this.cur.stats.newWords++;
-    this._log({ id, w: it.word, ex: 'present', res: said ? 'repeated' : 'not-heard', heard });
+    this._log({ id, w: it.word, ex: 'present', res: said ? 'repeated' : 'presented', heard });
   }
 
   _setRate(c) {
@@ -719,28 +714,22 @@ export class Session {
   async _onWrong(it, ex, { rt, hinted, r, dontknow = false }) {
     if (!dontknow) this.sounds.play('bad');
     const lang = ex === 'recognize' ? 'he' : 'en';
-    const stubborn = this.sched.rec(it.id).fails + 1 >= STUBBORN_FAILS;
-    const segs = [...this._answerSegs(it, ex)];
-    if (stubborn) {
-      segs.push(he('זו מילה עקשנית, אז עוד דוגמה:'), en(it.example, 'a'));
-      if (it.confusable) segs.push(he('לא לבלבל עם'), en(it.confusable.w, 'a'), he(it.confusable.he + '.'));
-    }
-    segs.push(he('תגיד את זה.'));
+    const segs = [...this._answerSegs(it, ex), he('תגיד את זה.')];
     let override = false;
-    let repeated = false;
+    let repeated = '';
     let finish = false;
     try {
       await this._say(segs);
+      // A window to repeat the answer aloud. Not scored: the app has just said the answer itself,
+      // so a "match" here could be the mic hearing the app. Only commands count ("צדקתי", pause, finish).
       const allowed = dontknow ? ['pause', 'finish'] : ['override', 'pause', 'finish'];
-      const base = ex === 'recognize' ? matchHebrew : matchEnglish;
-      const matcher = (a) => base(a, it, this.items);
-      const fr = await this._listen(lang, { startTimeoutMs: 5000, maxMs: 9000, endSilenceMs: 900, expect: (a) => matcher(a).ok, cue: true, ctx: { phase: 'feedback', id: it.id, ex } });
+      const fr = await this._listen(lang, { startTimeoutMs: 5000, maxMs: 9000, endSilenceMs: 900, cue: true, ctx: { phase: 'feedback', id: it.id, ex } });
       if (fr.kind === 'speech') {
+        repeated = fr.alts[0];
         const c = detectCommand(fr.alts, allowed);
         if (c === 'override') override = true;
         else if (c === 'finish') finish = true;
         else if (c === 'pause') await this._pauseMode();
-        else if (matcher(fr.alts).ok) repeated = true;
       }
     } catch (e) {
       if (e instanceof Finish) finish = true;
@@ -755,7 +744,7 @@ export class Session {
     });
     if (override && !finish) {
       try { await this._say([he('סליחה, רשמתי כנכון.')]); } catch (e) { if (e instanceof Finish) finish = true; }
-    } else if (repeated) this.sounds.play('good');
+    }
     if (finish) throw new Finish();
   }
 

@@ -7,7 +7,7 @@ import { Scheduler, STAGES, STAGE_HE } from './scheduler.js';
 import { Session, greetingWord, localDay, decideKind } from './session.js';
 import { realClock, mockSpeech } from './mock.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const MOCK = params.has('mock');
@@ -22,7 +22,10 @@ let lastStatus = {};
 let tickTimer = null;
 const clock = realClock();
 // `sounds` is defined on the next line; the hook only runs later, during a session.
-const speech = MOCK ? null : createSpeech(() => settings, { preroll: (ms) => sounds.preroll(ms) });
+const speech = MOCK ? null : createSpeech(() => settings, {
+  preroll: (ms) => sounds.preroll(ms),
+  cue: () => sounds.play('turn', 0),
+});
 const sounds = createSounds(() => settings, (ms) => speech && speech.holdFor(ms));
 
 // ------------------------------------------------------------------ helpers
@@ -113,7 +116,7 @@ function renderHome() {
 const RES_HE = {
   correct: 'נכון', 'hint-correct': 'נכון עם רמז', wrong: 'שגוי', dontknow: 'לא יודע', override: 'צדקתי (תוקן)',
   silence: 'שתיקה', skip: 'דילוג', repeated: 'חזר על המילה', 'not-heard': 'לא נשמע', 'known-claim': 'אני יודע',
-  partial: 'נשמע חלקית – נשאל שוב',
+  partial: 'נשמע חלקית – נשאל שוב', presented: 'הוצג',
 };
 const EX_HE = { present: 'הצגה', recognize: 'זיהוי', retrieve: 'שליפה' };
 
@@ -349,9 +352,50 @@ async function onStart() {
       if (ss && ss.length) { ss[ss.length - 1].mediaKeys = mediaKeyCount; store.save(); }
     }
     session = null;
+    saveDiag();
     releaseWakeLock();
     stopMediaKeys();
     showHome();
+  }
+}
+
+// ------------------------------------------------------------------ diagnostics
+
+const DKEY = 'english-drive.diag.v1';
+
+function saveDiag() {
+  if (!speech) return;
+  try { localStorage.setItem(DKEY, JSON.stringify(speech.diag().slice(-1500))); } catch { /* ignore */ }
+}
+
+function diagnosticsText() {
+  let events = speech ? speech.diag() : [];
+  if (!events.length) { try { events = JSON.parse(localStorage.getItem(DKEY) || '[]'); } catch { events = []; } }
+  const last = (store.progress.sessions || []).at(-1);
+  const log = last ? (store.progress.log || []).filter((e) => e.sid === last.id) : [];
+  const v = speech ? speech.listVoices() : { chosen: {} };
+  const t0 = events.length ? events[0][0] : 0;
+  return JSON.stringify({
+    app: 'english-drive', version: VERSION, ua: navigator.userAgent, at: new Date().toISOString(),
+    settings: { ...settings, voiceQ: undefined, voiceA: undefined, voiceHe: undefined },
+    voices: { q: v.chosen.q && v.chosen.q.name, a: v.chosen.a && v.chosen.a.name, he: v.chosen.he && v.chosen.he.name },
+    lastSession: last || null,
+    log: log.map((e) => ({ t: e.t, w: e.w, ex: e.ex, res: e.res, heard: e.heard, rt: e.rt, raw: e.raw })),
+    events: events.map(([t, type, d]) => [t - t0, type, d]),
+  });
+}
+
+async function copyDiagnostics() {
+  const text = diagnosticsText();
+  try {
+    await navigator.clipboard.writeText(text);
+    $('#diag-status').textContent = 'הועתק. הדבק את זה בשיחה עם Claude.';
+  } catch {
+    const ta = $('#diag-text');
+    ta.hidden = false;
+    ta.value = text;
+    ta.select();
+    $('#diag-status').textContent = 'סמן את הטקסט, העתק והדבק בשיחה עם Claude.';
   }
 }
 
@@ -436,6 +480,7 @@ function wire() {
     if (confirm('למחוק את כל ההתקדמות? אי אפשר לבטל.')) { store.reset(); location.reload(); }
   });
   $('#wq').addEventListener('input', renderWords);
+  $('#diag-copy').addEventListener('click', copyDiagnostics);
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (t.dataset && t.dataset.say && speech) {

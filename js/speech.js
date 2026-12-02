@@ -8,6 +8,7 @@ const RESULT_LATENCY_MS = 500; // first ASR result arrives ~0.5 s after the lear
 const DEFAULT_GAP_AFTER_MIC_MS = 700; // let the audio route switch back from the mic before speaking
 const PREROLL_MS = 250; // silent audio first, so the start of the sentence is not swallowed
 const OPEN_FALLBACK_MS = 500; // if Safari never reports that the mic is open
+const TAIL_GUARD_MS = 350; // after the app's own speech ends, before the mic opens
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -20,7 +21,7 @@ export function speechSupport() {
 
 /**
  * @param {Function} getSettings
- * @param {{preroll?: (ms:number) => Promise<void>}} hooks
+ * @param {{preroll?: (ms:number) => Promise<void>, cue?: () => number}} hooks
  */
 export function createSpeech(getSettings, hooks = {}) {
   const synth = window.speechSynthesis;
@@ -32,6 +33,12 @@ export function createSpeech(getSettings, hooks = {}) {
   let quietUntil = 0;
   let lastOutputAt = 0; // when audio last played (speech or tone)
   let lastMicEndAt = 0; // when the microphone was last closed
+  // Diagnostics: a timeline of speech events, so problems on the real iPhone can be seen afterwards.
+  const diagBuf = [];
+  const D = (type, detail) => {
+    diagBuf.push([Date.now(), type, detail]);
+    if (diagBuf.length > 1500) diagBuf.splice(0, diagBuf.length - 1500);
+  };
 
   function refreshVoices() {
     voices = synth ? synth.getVoices() : [];
@@ -83,37 +90,62 @@ export function createSpeech(getSettings, hooks = {}) {
       u.volume = 1;
       keep.add(u);
       let done = false;
-      let started = false;
+      let startedAt = 0;
+      let sawSpeaking = false; // the speaking flag has been seen true for THIS utterance
       let idleSince = 0;
+      let endedEarlyTimer = null;
       const t0 = Date.now();
-      const est = 3000 + (seg.t.length * 110) / u.rate;
+      const len = seg.t.length;
+      // No sentence is shorter than this (fast speech is ~15 characters a second): an "end" that arrives
+      // sooner is not trusted, because opening the mic while the app still talks makes it hear itself.
+      const minMs = Math.max(400, (len * 45) / u.rate);
+      const est = 3000 + (len * 110) / u.rate;
       const finish = (why) => {
         if (done) return;
         done = true;
         clearInterval(poll);
+        clearTimeout(endedEarlyTimer);
         keep.delete(u);
         lastOutputAt = Date.now();
         if (current && current.u === u) current = null;
         if (why === 'cancel' || why === 'timeout') { try { synth.cancel(); } catch { /* ignore */ } }
+        D('tts-done', { why, ms: Date.now() - t0, startMs: startedAt ? startedAt - t0 : null, sawSpeaking, len });
         resolve(why);
       };
-      u.onstart = () => { started = true; };
-      u.onend = () => finish('end');
-      u.onerror = (e) => finish(e && (e.error === 'interrupted' || e.error === 'canceled') && myGen !== gen ? 'cancel' : 'end');
-      // Safari sometimes never fires onend: watch synth.speaking as a backup, and a hard timeout.
+      const endNoEarlierThanMin = (why) => {
+        const from = startedAt || t0;
+        const wait = from + minMs - Date.now();
+        if (wait <= 0) return finish(why);
+        D('tts-end-early', { why, waitMs: Math.round(wait) });
+        clearTimeout(endedEarlyTimer);
+        endedEarlyTimer = setTimeout(() => finish(why), wait);
+      };
+      u.onstart = () => { if (!startedAt) startedAt = Date.now(); D('tts-start', { ms: startedAt - t0 }); };
+      u.onend = () => { D('tts-onend', { ms: Date.now() - t0 }); endNoEarlierThanMin('end'); };
+      u.onerror = (e) => {
+        D('tts-error', { error: e && e.error });
+        if (myGen !== gen) return finish('cancel');
+        endNoEarlierThanMin('end');
+      };
+      // Backups, because Safari sometimes never fires onend:
+      // - the speaking flag, but only if it has actually been seen true for this utterance after it started
+      //   (on some iPhones it reads false the whole time, which used to end every sentence after 0.4 s);
+      // - a hard timeout based on the sentence length.
       const poll = setInterval(() => {
         if (myGen !== gen) return finish('cancel');
         const now = Date.now();
-        if ((synth.speaking || synth.pending) && (started || now - t0 > 300)) { started = true; idleSince = 0; }
-        else if (started) {
+        const speaking = synth.speaking || synth.pending;
+        if (startedAt && speaking) { sawSpeaking = true; idleSince = 0; }
+        else if (sawSpeaking && !speaking) {
           if (!idleSince) idleSince = now;
-          else if (now - idleSince > 400) finish('end');
+          else if (now - idleSince > 700) endNoEarlierThanMin('idle');
         }
-        if (!started && now - t0 > 5000) finish('timeout');
+        if (!startedAt && !speaking && now - t0 > 5000) finish('timeout');
         if (now - t0 > est + 4000) finish('timeout');
       }, 150);
       current = { u, cancel: () => finish('cancel') };
       if (synth.paused) synth.resume();
+      D('tts-speak', { lang: seg.lang, text: seg.t.slice(0, 60), speakingBefore: !!synth.speaking });
       synth.speak(u);
     });
   }
@@ -183,6 +215,7 @@ export function createSpeech(getSettings, hooks = {}) {
         clearTimeout(openFallback);
         if (current && current.rec === rec) current = null;
         try { rec.onresult = null; rec.onerror = null; rec.onend = null; rec.abort(); } catch { /* ignore */ }
+        D('asr-done', { why, ms: Date.now() - tStart, text: alts[0] || '', err });
         if (why === 'aborted') return resolve({ kind: 'aborted' });
         if (alts.length && alts[0]) {
           return resolve({
@@ -203,7 +236,7 @@ export function createSpeech(getSettings, hooks = {}) {
         stopFallback = setTimeout(() => finish('end'), 700);
       };
       let opened = false;
-      const open = () => { if (opened || done) return; opened = true; onOpen && onOpen(); };
+      const open = () => { if (opened || done) return; opened = true; D('mic-open', { ms: Date.now() - tStart }); onOpen && onOpen(); };
       rec.onstart = open;
       rec.onaudiostart = open;
       rec.onspeechstart = () => { if (!speechStartAt) speechStartAt = Date.now(); };
@@ -223,12 +256,13 @@ export function createSpeech(getSettings, hooks = {}) {
         }
         if (!out.length) return;
         const now = Date.now();
+        D('asr-result', { ms: now - tStart, text: out[0], final: !!(e.results[e.results.length - 1] || {}).isFinal });
         if (!firstResultAt) firstResultAt = now;
         if (out[0] !== lastText) { lastText = out[0]; lastChangeAt = now; }
         alts = out;
         if (expect && expect(alts)) finish('early');
       };
-      rec.onerror = (e) => { err = (e && e.error) || 'unknown'; };
+      rec.onerror = (e) => { err = (e && e.error) || 'unknown'; D('asr-error', { error: err, ms: Date.now() - tStart }); };
       rec.onend = () => finish('end');
       const poll = setInterval(() => {
         if (myGen !== gen) return finish('aborted');
@@ -253,7 +287,7 @@ export function createSpeech(getSettings, hooks = {}) {
    * Listen for one short answer.
    * @returns {Promise<{kind:'speech', alts:string[], onsetAt:number, raw:object}|{kind:'silence'}|{kind:'error', error:string}|{kind:'aborted'}>}
    */
-  async function listen({ lang, startTimeoutMs = 7000, maxMs = 15000, endSilenceMs = 1100, expect, onOpen }) {
+  async function listen({ lang, startTimeoutMs = 7000, maxMs = 15000, endSilenceMs = 1100, expect, onOpen, cue }) {
     if (!SR) return { kind: 'error', error: 'unsupported' };
     const myGen = gen;
     // Open the mic as soon as our own sentence is over. Only wait for an utterance WE started
@@ -264,6 +298,17 @@ export function createSpeech(getSettings, hooks = {}) {
       if (myGen !== gen) return { kind: 'aborted' };
     }
     if (current && current.u) current.cancel();
+    // Let the last of our own audio die away (speaker / Bluetooth latency) so the mic doesn't hear it.
+    const tail = lastOutputAt + TAIL_GUARD_MS - Date.now();
+    if (tail > 0) await sleep(tail);
+    if (myGen !== gen) return { kind: 'aborted' };
+    // "Your turn" tone, then the mic opens right away (the tone ends before recording starts).
+    if (cue && hooks.cue) {
+      const ms = hooks.cue();
+      if (ms) await sleep(Math.min(ms, 200));
+      if (myGen !== gen) return { kind: 'aborted' };
+    }
+    D('listen', { lang, cue: !!cue });
     const t0 = Date.now();
     let openAt = 0;
     const opened = () => { if (!openAt) { openAt = Date.now(); onOpen && onOpen(); } };
@@ -307,5 +352,10 @@ export function createSpeech(getSettings, hooks = {}) {
     return { en: enVoices(), he: heVoices(), chosen: resolveVoices() };
   }
 
-  return { say, listen, abort, unlock, holdFor, markMicClosed, listVoices, refreshVoices };
+  /** Speech timeline for troubleshooting (copied from the home screen). */
+  function diag() {
+    return diagBuf.slice();
+  }
+
+  return { say, listen, abort, unlock, holdFor, markMicClosed, listVoices, refreshVoices, diag, note: D };
 }
