@@ -72,7 +72,7 @@ const FAKES = () => {
       const dur = 30 + u.text.length * 2;
       setTimeout(() => { this.speaking = false; if (m !== 'no-onend') u.onend && u.onend(); }, dur);
     },
-    cancel() { this.speaking = false; },
+    cancel() { this.speaking = false; window.__tts.cancels = (window.__tts.cancels || 0) + 1; },
     resume() {},
   };
   Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
@@ -90,17 +90,21 @@ const FAKES = () => {
   await page.goto(`http://localhost:${port}/index.html?nosw`, { waitUntil: 'domcontentloaded' });
   await page.evaluate(async () => {
     const m = await import('/js/speech.js');
-    window.__speech = m.createSpeech(() => ({ rate: 1 }));
+    window.__prerolls = 0;
+    window.__speech = m.createSpeech(() => ({ rate: 1, speakDelayMs: 700 }), {
+      preroll: (ms) => { window.__prerolls++; return new Promise((r) => setTimeout(r, ms)); },
+    });
   });
   const run = (script, opts) => page.evaluate(async ([script, opts]) => {
     window.__script = script;
     window.__recCount = 0;
     const t0 = Date.now();
     const exp = opts.expectWord ? (alts) => alts.some((a) => a.toLowerCase().includes(opts.expectWord)) : undefined;
-    const p = window.__speech.listen({ lang: 'en', startTimeoutMs: opts.start || 3000, maxMs: 8000, endSilenceMs: opts.endSilence || 600, expect: exp });
+    let openedAt = 0;
+    const p = window.__speech.listen({ lang: 'en', startTimeoutMs: opts.start || 3000, maxMs: 8000, endSilenceMs: opts.endSilence || 600, expect: exp, onOpen: () => { openedAt = Date.now(); } });
     if (opts.abortAt) setTimeout(() => window.__speech.abort(), opts.abortAt);
     const r = await p;
-    return { ...r, elapsed: Date.now() - t0, recs: window.__recCount, onsetRel: r.onsetAt ? r.onsetAt - t0 : null };
+    return { ...r, elapsed: Date.now() - t0, recs: window.__recCount, onsetRel: r.onsetAt ? r.onsetAt - t0 : null, openRel: openedAt ? openedAt - t0 : null, openAtRel: r.openAt ? r.openAt - t0 : null };
   }, [script, opts]);
 
   let r;
@@ -113,7 +117,9 @@ const FAKES = () => {
   assert.equal(r.kind, 'speech'); assert.equal(r.alts[0], 'performance bond');
   assert.ok(r.elapsed >= 1350 && r.elapsed < 2500, 'stops ~end-silence after last result: ' + r.elapsed);
   assert.ok(r.onsetRel >= 0 && r.onsetRel < 400, 'onset compensates recognizer latency: ' + r.onsetRel);
-  console.log('1 interim+stop OK', r.elapsed, 'ms');
+  assert.ok(r.openRel != null && r.openRel < 200, 'onOpen fires when the recognizer starts: ' + r.openRel);
+  assert.equal(r.openAtRel, r.openRel, 'openAt returned for response-time measurement');
+  console.log('1 interim+stop OK', r.elapsed, 'ms, mic open at', r.openRel, 'ms');
 
   // 2. Recognizer ends by itself without speech ("no-speech"), second one hears the answer.
   r = await run([
@@ -195,6 +201,39 @@ const FAKES = () => {
   });
   assert.equal(ab.aborted, true);
   console.log('11 abort during speech OK');
+
+  // 12. Opening the mic must not cut the app's sentence: listen waits for speech to end.
+  const w = await page.evaluate(async () => {
+    await new Promise((r) => setTimeout(r, 1500)); // let timers from earlier fake utterances finish
+    window.__tts.cancels = 0;
+    window.__script = [{ events: [{ t: 200, type: 'result', results: [['ok', true]] }, { t: 250, type: 'end' }] }];
+    window.speechSynthesis.speaking = true;
+    setTimeout(() => { window.speechSynthesis.speaking = false; }, 600);
+    const t0 = Date.now();
+    const r = await window.__speech.listen({ lang: 'en', startTimeoutMs: 2000 });
+    return { kind: r.kind, elapsed: Date.now() - t0, cancels: window.__tts.cancels };
+  });
+  assert.equal(w.cancels, 0, 'no cancel while the app is still speaking');
+  assert.ok(w.elapsed >= 600, 'waited for speech to end: ' + w.elapsed);
+  console.log('12 listen waits for speech OK', w.elapsed, 'ms');
+
+  // 13. After the mic closes: gap + silent pre-roll before the next sentence, only once.
+  const g = await page.evaluate(async () => {
+    window.__prerolls = 0;
+    window.__tts.spoken = [];
+    window.__script = [{ events: [{ t: 100, type: 'result', results: [['ok', true]] }, { t: 150, type: 'end' }] }];
+    await window.__speech.listen({ lang: 'en', startTimeoutMs: 2000 });
+    const t0 = Date.now();
+    await window.__speech.say([{ t: 'Next question.', lang: 'en' }]);
+    const first = Date.now() - t0;
+    const p1 = window.__prerolls;
+    await window.__speech.say([{ t: 'Right after.', lang: 'en' }]);
+    return { first, p1, p2: window.__prerolls };
+  });
+  assert.equal(g.p1, 1, 'pre-roll after the mic');
+  assert.equal(g.p2, 1, 'no pre-roll between consecutive sentences');
+  assert.ok(g.first >= 900, 'gap (700) + pre-roll (250) before speaking: ' + g.first);
+  console.log('13 gap + pre-roll OK', g.first, 'ms');
 
   assert.deepEqual(errors, []);
   await browser.close();

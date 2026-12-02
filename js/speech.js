@@ -5,7 +5,9 @@ const NOVELTY = /albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jeste
 const PREF_Q = ['Samantha', 'Ava', 'Allison', 'Susan', 'Zoe', 'Nicky', 'Joelle', 'Noelle'];
 const PREF_A = ['Aaron', 'Evan', 'Nathan', 'Tom', 'Alex', 'Reed'];
 const RESULT_LATENCY_MS = 500; // first ASR result arrives ~0.5 s after the learner starts speaking
-const GAP_AFTER_MIC_MS = 350; // let the audio route switch back (Bluetooth) before speaking
+const DEFAULT_GAP_AFTER_MIC_MS = 700; // let the audio route switch back from the mic before speaking
+const PREROLL_MS = 250; // silent audio first, so the start of the sentence is not swallowed
+const OPEN_FALLBACK_MS = 500; // if Safari never reports that the mic is open
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -16,7 +18,11 @@ export function speechSupport() {
   };
 }
 
-export function createSpeech(getSettings) {
+/**
+ * @param {Function} getSettings
+ * @param {{preroll?: (ms:number) => Promise<void>}} hooks
+ */
+export function createSpeech(getSettings, hooks = {}) {
   const synth = window.speechSynthesis;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const keep = new Set(); // iOS can garbage-collect utterances before onend fires
@@ -24,6 +30,8 @@ export function createSpeech(getSettings) {
   let gen = 0; // bumps on abort(); stale say/listen calls stop
   let current = null;
   let quietUntil = 0;
+  let lastOutputAt = 0; // when audio last played (speech or tone)
+  let lastMicEndAt = 0; // when the microphone was last closed
 
   function refreshVoices() {
     voices = synth ? synth.getVoices() : [];
@@ -84,6 +92,7 @@ export function createSpeech(getSettings) {
         done = true;
         clearInterval(poll);
         keep.delete(u);
+        lastOutputAt = Date.now();
         if (current && current.u === u) current = null;
         if (why === 'cancel' || why === 'timeout') { try { synth.cancel(); } catch { /* ignore */ } }
         resolve(why);
@@ -95,7 +104,7 @@ export function createSpeech(getSettings) {
       const poll = setInterval(() => {
         if (myGen !== gen) return finish('cancel');
         const now = Date.now();
-        if (synth.speaking || synth.pending) { started = true; idleSince = 0; }
+        if ((synth.speaking || synth.pending) && (started || now - t0 > 300)) { started = true; idleSince = 0; }
         else if (started) {
           if (!idleSince) idleSince = now;
           else if (now - idleSince > 400) finish('end');
@@ -113,6 +122,13 @@ export function createSpeech(getSettings) {
     const myGen = gen;
     const wait = quietUntil - Date.now();
     if (wait > 0) await sleep(wait);
+    if (myGen !== gen) return { aborted: true };
+    // After the mic, or after a quiet spell (Bluetooth goes idle), wake the audio route with silence first.
+    if (hooks.preroll && (lastMicEndAt > lastOutputAt || Date.now() - lastOutputAt > 1500)) {
+      await hooks.preroll(PREROLL_MS);
+      lastOutputAt = Date.now();
+      if (myGen !== gen) return { aborted: true };
+    }
     for (const seg of segs) {
       if (!seg || !seg.t || !String(seg.t).trim()) continue;
       const r = await speakOne(seg, myGen);
@@ -123,20 +139,25 @@ export function createSpeech(getSettings) {
 
   /** Must be called synchronously inside the Start tap: iOS only allows speech after a user gesture. */
   function unlock(text) {
-    if (!synth) return;
-    try {
-      synth.cancel();
-      const u = new SpeechSynthesisUtterance(text || '');
-      u.lang = 'he-IL';
-      const V = resolveVoices();
-      if (V.he) u.voice = V.he;
-      keep.add(u);
-      u.onend = u.onerror = () => keep.delete(u);
-      synth.speak(u);
-    } catch { /* ignore */ }
+    if (!synth) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const end = () => { if (done) return; done = true; lastOutputAt = Date.now(); resolve(); };
+      try {
+        synth.cancel();
+        const u = new SpeechSynthesisUtterance(text || '');
+        u.lang = 'he-IL';
+        const V = resolveVoices();
+        if (V.he) u.voice = V.he;
+        keep.add(u);
+        u.onend = u.onerror = () => { keep.delete(u); end(); };
+        synth.speak(u);
+        setTimeout(end, text ? 3000 : 300);
+      } catch { end(); }
+    });
   }
 
-  function round({ lang, startTimeoutMs, maxMs, endSilenceMs, expect, myGen }) {
+  function round({ lang, startTimeoutMs, maxMs, endSilenceMs, expect, myGen, onOpen }) {
     return new Promise((resolve) => {
       let rec;
       try { rec = new SR(); } catch { return resolve({ kind: 'error', error: 'start-failed' }); }
@@ -159,6 +180,7 @@ export function createSpeech(getSettings) {
         done = true;
         clearInterval(poll);
         clearTimeout(stopFallback);
+        clearTimeout(openFallback);
         if (current && current.rec === rec) current = null;
         try { rec.onresult = null; rec.onerror = null; rec.onend = null; rec.abort(); } catch { /* ignore */ }
         if (why === 'aborted') return resolve({ kind: 'aborted' });
@@ -180,6 +202,10 @@ export function createSpeech(getSettings) {
         try { rec.stop(); } catch { /* ignore */ }
         stopFallback = setTimeout(() => finish('end'), 700);
       };
+      let opened = false;
+      const open = () => { if (opened || done) return; opened = true; onOpen && onOpen(); };
+      rec.onstart = open;
+      rec.onaudiostart = open;
       rec.onspeechstart = () => { if (!speechStartAt) speechStartAt = Date.now(); };
       rec.onresult = (e) => {
         const out = [];
@@ -212,6 +238,7 @@ export function createSpeech(getSettings) {
         else if (now - tStart > maxMs) stop();
       }, 100);
       current = { rec, cancel: () => finish('aborted') };
+      const openFallback = setTimeout(open, OPEN_FALLBACK_MS);
       try {
         rec.start();
       } catch {
@@ -226,23 +253,39 @@ export function createSpeech(getSettings) {
    * Listen for one short answer.
    * @returns {Promise<{kind:'speech', alts:string[], onsetAt:number, raw:object}|{kind:'silence'}|{kind:'error', error:string}|{kind:'aborted'}>}
    */
-  async function listen({ lang, startTimeoutMs = 7000, maxMs = 15000, endSilenceMs = 1100, expect }) {
+  async function listen({ lang, startTimeoutMs = 7000, maxMs = 15000, endSilenceMs = 1100, expect, onOpen }) {
     if (!SR) return { kind: 'error', error: 'unsupported' };
     const myGen = gen;
+    // Never cut the app's own sentence to open the mic: let it finish (bounded).
+    for (let w = 0; synth && (synth.speaking || synth.pending) && w < 40; w++) {
+      await sleep(100);
+      if (myGen !== gen) return { kind: 'aborted' };
+    }
     try { if (synth && (synth.speaking || synth.pending)) synth.cancel(); } catch { /* ignore */ }
     const t0 = Date.now();
+    let openAt = 0;
+    const opened = () => { if (!openAt) { openAt = Date.now(); onOpen && onOpen(); } };
     let res = null;
     // The recognizer may stop by itself after a short silence: restart it until the window closes.
     for (let i = 0; i < 8; i++) {
       const left = startTimeoutMs - (Date.now() - t0);
       if (left < 500) break;
-      const r = await round({ lang, startTimeoutMs: left, maxMs, endSilenceMs, expect, myGen });
+      const r = await round({ lang, startTimeoutMs: left, maxMs, endSilenceMs, expect, myGen, onOpen: opened });
       if (r.kind !== 'early-end') { res = r; break; }
       await sleep(150);
       if (myGen !== gen) { res = { kind: 'aborted' }; break; }
     }
-    quietUntil = Date.now() + GAP_AFTER_MIC_MS;
-    return res || { kind: 'silence' };
+    markMicClosed();
+    res = res || { kind: 'silence' };
+    if (openAt) res.openAt = openAt;
+    return res;
+  }
+
+  /** The mic was just used (recognition or the permission check): wait before speaking. */
+  function markMicClosed() {
+    lastMicEndAt = Date.now();
+    const gap = Number(getSettings().speakDelayMs) || DEFAULT_GAP_AFTER_MIC_MS;
+    quietUntil = Math.max(quietUntil, lastMicEndAt + gap);
   }
 
   function abort() {
@@ -254,6 +297,7 @@ export function createSpeech(getSettings) {
   /** Keep TTS quiet for a moment (e.g. while a feedback tone plays). */
   function holdFor(ms) {
     quietUntil = Math.max(quietUntil, Date.now() + ms);
+    lastOutputAt = Math.max(lastOutputAt, Date.now() + ms);
   }
 
   function listVoices() {
@@ -261,5 +305,5 @@ export function createSpeech(getSettings) {
     return { en: enVoices(), he: heVoices(), chosen: resolveVoices() };
   }
 
-  return { say, listen, abort, unlock, holdFor, listVoices, refreshVoices };
+  return { say, listen, abort, unlock, holdFor, markMicClosed, listVoices, refreshVoices };
 }

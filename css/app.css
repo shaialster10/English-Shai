@@ -119,7 +119,8 @@ button { font: inherit; }
 footer { text-align: center; margin: 24px 0 8px; }
 
 /* ---------- drive screen: status only, readable at a glance, dark */
-body.driving { background: #07090c; color: #e8ebf0; }
+body.driving { background: #07090c; color: #e8ebf0; transition: background-color 0.25s; }
+body.driving.ph-listening { background: #124f2c; }
 #drive {
   min-height: 100vh;
   min-height: 100dvh;
@@ -135,7 +136,7 @@ body.driving { background: #07090c; color: #e8ebf0; }
 .d-time { font-size: 84px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
 .phase { text-align: center; font-size: 30px; font-weight: 700; padding: 18px; border-radius: 18px; margin: 10px 0; background: #161b23; }
 .phase.speaking { color: #7fb0ff; }
-.phase.listening { color: #3ddc84; background: #0f2418; }
+.phase.listening { color: #062b14; background: #3ddc84; font-size: 36px; }
 .phase.thinking { color: #c7cdd6; }
 .phase.paused { color: #f6c453; background: #2a2210; }
 .phase.offline { color: #ff8a8a; background: #2a1414; }

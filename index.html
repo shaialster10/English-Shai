@@ -37,6 +37,7 @@
     <summary>איך זה עובד ופקודות קוליות</summary>
     <ol class="how">
       <li>לחיצה אחת על <b>התחל</b> כשהרכב עומד. מכאן הכול בקול: האפליקציה שואלת, אתה עונה בקול.</li>
+      <li><b>תורך לדבר:</b> צפצוף קצר וגבוה, והמסך נצבע ירוק. לפני הצפצוף המיקרופון עוד סגור.</li>
       <li><b>מילה חדשה:</b> שומעים את המילה, הגדרה, תרגום, דוגמה וצירופים, וחוזרים עליה בקול. מכיר אותה? אמור מיד אחרי המילה <span dir="ltr">"I know it"</span>.</li>
       <li><b>זיהוי:</b> <span dir="ltr">"What does accrual mean?"</span> – עונים בעברית.</li>
       <li><b>שליפה:</b> "איך אומרים: ערבות ביצוע?" – עונים באנגלית.</li>
@@ -92,7 +93,12 @@
       <label>קול אנגלי לתשובות <select id="voiceA"></select></label>
       <label>קול עברי <select id="voiceHe"></select></label>
       <button type="button" id="test-voices" class="secondary">בדיקת קולות</button>
+      <label class="check"><input type="checkbox" id="turnCue"> צליל "תורך" – צפצוף קצר וגבוה כשהמיקרופון נפתח</label>
       <label class="check"><input type="checkbox" id="sounds"> צלילי משוב (נכון / לא נכון / מעבר קטע)</label>
+      <label>השהיה בין ההקשבה לדיבור של האפליקציה
+        <select id="speakDelayMs"><option value="400">0.4 שניות</option><option value="700">0.7 שניות (ברירת מחדל)</option><option value="1000">1 שנייה</option><option value="1500">1.5 שניות</option></select>
+      </label>
+      <p class="muted">אם תחילת המשפטים של האפליקציה עדיין נחתכת (בעיקר ב-Bluetooth ברכב), הגדל את ההשהיה.</p>
       <label class="check"><input type="checkbox" id="mediaKeys"> ניסוי: כפתורי הגה (הבא = דלג, הקודם = חזור, הפעל/השהה = עצור/המשך)</label>
       <p class="muted">קולות איכותיים (★): בהגדרות האייפון > נגישות > תוכן מדובר > קולות, מורידים קול אנגלי (ארה"ב) משופר וקול עברי.</p>
     </form>

@@ -383,13 +383,20 @@ export class Session {
   /** Listen once. Converts external commands / errors into control-flow exceptions. */
   async _listen(lang, opts = {}) {
     for (;;) {
-      this._status({ phase: 'listening', lang });
+      this._status({ phase: 'opening', lang });
+      // "Your turn": the screen turns green, and for answer windows a short tone plays,
+      // at the moment the mic is really open (not before).
+      const onOpen = () => {
+        this._status({ phase: 'listening', lang });
+        if (opts.cue) this.sounds.play('turn', 0.02);
+      };
       const r = await this.speech.listen({
         lang,
         startTimeoutMs: opts.startTimeoutMs ?? this.settings.answerWindowMs,
         maxMs: opts.maxMs ?? 15_000,
         endSilenceMs: opts.endSilenceMs ?? 1100,
         expect: opts.expect,
+        onOpen,
         ctx: opts.ctx,
       });
       this._status({ phase: 'thinking' });
@@ -557,7 +564,7 @@ export class Session {
         const expect = (alts) => matchEnglish(alts, it, this.items).ok;
         for (let k = 0; k < 2 && !said; k++) {
           if (k === 1) await this._say([en(it.word + '.')]);
-          const r = await this._listen('en', { startTimeoutMs: 6000, maxMs: 10_000, endSilenceMs: 900, expect, ctx: { phase: 'present2', id } });
+          const r = await this._listen('en', { startTimeoutMs: 6000, maxMs: 10_000, endSilenceMs: 900, expect, cue: true, ctx: { phase: 'present2', id } });
           if (r.kind !== 'speech') continue;
           heard = r.alts[0];
           if (matchEnglish(r.alts, it, this.items).ok) { said = true; this.sounds.play('good'); break; }
@@ -630,7 +637,7 @@ export class Session {
           await this._say([...p, ...this._question(it, ex)]);
           qEnd = this.now();
         }
-        const r = await this._listen(lang, { startTimeoutMs: windowMs, expect, ctx: { phase: 'quiz', id, ex } });
+        const r = await this._listen(lang, { startTimeoutMs: windowMs, expect, cue: true, ctx: { phase: 'quiz', id, ex } });
         windowMs = this.settings.answerWindowMs;
         if (r.kind === 'silence') {
           silences++;
@@ -643,7 +650,7 @@ export class Session {
           await this._say([...this._answerSegs(it, ex), he('נחזור לזה.')]);
           return;
         }
-        const rt = Math.max(0, r.onsetAt - qEnd);
+        const rt = Math.max(0, r.onsetAt - Math.max(qEnd, r.openAt || 0));
         const m = matcher(r.alts);
         if (m.ok) return await this._onCorrect(it, ex, { m, rt, hinted, r });
         const c = detectCommand(r.alts, QUIZ_CMDS);
@@ -711,7 +718,7 @@ export class Session {
       const allowed = dontknow ? ['pause', 'finish'] : ['override', 'pause', 'finish'];
       const base = ex === 'recognize' ? matchHebrew : matchEnglish;
       const matcher = (a) => base(a, it, this.items);
-      const fr = await this._listen(lang, { startTimeoutMs: 5000, maxMs: 9000, endSilenceMs: 900, expect: (a) => matcher(a).ok, ctx: { phase: 'feedback', id: it.id, ex } });
+      const fr = await this._listen(lang, { startTimeoutMs: 5000, maxMs: 9000, endSilenceMs: 900, expect: (a) => matcher(a).ok, cue: true, ctx: { phase: 'feedback', id: it.id, ex } });
       if (fr.kind === 'speech') {
         const c = detectCommand(fr.alts, allowed);
         if (c === 'override') override = true;

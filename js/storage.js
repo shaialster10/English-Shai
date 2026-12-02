@@ -11,6 +11,8 @@ export const DEFAULT_SETTINGS = {
   rate: 1,
   retention: 0.9,
   sounds: true,
+  turnCue: true, // short tone when the mic opens
+  speakDelayMs: 700, // pause between closing the mic and speaking (stops the first words being cut)
   voiceQ: '',
   voiceA: '',
   voiceHe: '',

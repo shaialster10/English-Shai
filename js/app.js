@@ -7,7 +7,7 @@ import { Scheduler, STAGES, STAGE_HE } from './scheduler.js';
 import { Session, greetingWord, localDay, decideKind } from './session.js';
 import { realClock, mockSpeech } from './mock.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const MOCK = params.has('mock');
@@ -21,7 +21,8 @@ let wakeLock = null;
 let lastStatus = {};
 let tickTimer = null;
 const clock = realClock();
-const speech = MOCK ? null : createSpeech(() => settings);
+// `sounds` is defined on the next line; the hook only runs later, during a session.
+const speech = MOCK ? null : createSpeech(() => settings, { preroll: (ms) => sounds.preroll(ms) });
 const sounds = createSounds(() => settings, (ms) => speech && speech.holdFor(ms));
 
 // ------------------------------------------------------------------ helpers
@@ -157,7 +158,8 @@ function renderWords() {
 // ------------------------------------------------------------------ drive screen
 
 const PHASE_HE = {
-  speaking: ['מדבר', 'speaking'], listening: ['מקשיב', 'listening'], thinking: ['בודק', 'thinking'],
+  speaking: ['האפליקציה מדברת', 'speaking'], opening: ['האפליקציה מדברת', 'speaking'],
+  listening: ['תורך לדבר', 'listening'], thinking: ['בודק…', 'thinking'],
   paused: ['מושהה – אמור "המשך"', 'paused'], offline: ['אין חיבור לזיהוי דיבור – ממתין', 'offline'],
   interrupted: ['הופסק – ימשיך כשתחזור', 'paused'], ended: ['הסשן הסתיים', 'ended'],
 };
@@ -165,9 +167,11 @@ const PHASE_HE = {
 function renderDrive() {
   const s = lastStatus;
   const [label, cls] = PHASE_HE[s.phase] || ['', ''];
-  const lang = s.phase === 'listening' ? (s.lang === 'he' ? ' · עברית' : ' · English') : '';
+  const lang = s.phase === 'listening' ? (s.lang === 'he' ? ' · בעברית' : ' · באנגלית') : '';
   $('#d-phase').textContent = label + lang;
   $('#d-phase').className = 'phase ' + cls;
+  // The whole screen turns green while the mic is open, so it is clear at a glance whose turn it is.
+  document.body.classList.toggle('ph-listening', s.phase === 'listening');
   $('#d-seg').textContent = s.seg || '';
   $('#d-time').textContent = session ? fmtTime(session.remainingMs()) : '';
   const pct = s.answered ? Math.round((100 * s.correct) / s.answered) + '%' : '–';
@@ -190,7 +194,7 @@ function showHome() {
   clearInterval(tickTimer);
   $('#drive').hidden = true;
   $('#home').hidden = false;
-  document.body.classList.remove('driving');
+  document.body.classList.remove('driving', 'ph-listening');
   renderWarnings();
   renderHome();
   renderWords();
@@ -304,12 +308,15 @@ async function onStart() {
   if (session || !items.length) return;
   // Everything audio-related must be unlocked synchronously inside this tap (iOS rule).
   sounds.unlock();
-  if (speech) speech.unlock(greetingWord(Date.now()) + '.');
+  const greeted = speech ? speech.unlock(greetingWord(Date.now()) + '.') : Promise.resolve();
   requestWakeLock();
   if (settings.mediaKeys) startMediaKeys();
   showDrive();
   if (!MOCK) {
+    // Let the greeting finish before the mic check; opening the mic mid-sentence cuts the audio.
+    await greeted;
     const ok = await ensureMic();
+    speech.markMicClosed();
     if (!ok) {
       showHome();
       $('#warnings').insertAdjacentHTML('afterbegin', '<p class="note err">אין הרשאה למיקרופון. ב-Safari: לחיצה על aA בשורת הכתובת > הגדרות אתר > מיקרופון > אפשר. ואז שוב התחל.</p>');
@@ -341,7 +348,7 @@ async function onStart() {
 
 // ------------------------------------------------------------------ settings
 
-const FIELDS = ['sessionMin', 'newPerDay', 'answerWindowMs', 'sessionKind', 'rate', 'retention', 'sounds', 'voiceQ', 'voiceA', 'voiceHe', 'mediaKeys'];
+const FIELDS = ['sessionMin', 'newPerDay', 'answerWindowMs', 'sessionKind', 'rate', 'retention', 'sounds', 'turnCue', 'speakDelayMs', 'voiceQ', 'voiceA', 'voiceHe', 'mediaKeys'];
 
 function fillVoiceSelects() {
   if (!speech) return;

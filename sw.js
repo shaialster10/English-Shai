@@ -1,6 +1,6 @@
 // Offline cache: the app keeps working on reload in tunnels / weak signal.
 // Network-first (so updates arrive), falling back to the cache after a short timeout.
-const CACHE = 'english-drive-v1';
+const CACHE = 'english-drive-v2';
 const ASSETS = [
   './', 'index.html', 'css/app.css',
   'js/app.js', 'js/speech.js', 'js/session.js', 'js/scheduler.js', 'js/text.js', 'js/sounds.js', 'js/storage.js', 'js/mock.js',

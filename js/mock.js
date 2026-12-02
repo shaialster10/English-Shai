@@ -62,13 +62,15 @@ export function mockSpeech({ clock, items, rng = Math.random, profile = {}, real
       const it = byId.get(ctx.id);
       await wait(250);
       if (g !== gen) return { kind: 'aborted' };
+      const openAt = clock.now();
+      opts.onOpen?.();
       const speak = async (text, delay) => {
         await wait(delay);
         const onsetAt = clock.now();
         await wait(700 + text.length * 45);
         api.heardLog.push({ ctx, text });
         onEvent?.({ type: 'hear', text, ctx });
-        return { kind: 'speech', alts: [text], onsetAt, raw: { sim: true } };
+        return { kind: 'speech', alts: [text], onsetAt, openAt, raw: { sim: true } };
       };
       const silence = async () => { await wait(opts.startTimeoutMs); return g !== gen ? { kind: 'aborted' } : { kind: 'silence' }; };
       switch (ctx.phase) {
