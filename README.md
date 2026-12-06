@@ -48,6 +48,7 @@ node tests/text.test.mjs     # בדיקת תשובות ופקודות (109 בד�
 node tests/sim.mjs           # סימולציה של שבועיים: בוקר וערב, לומד מדומה
 node tests/interrupt.test.mjs  # הפרעה (נעילת מסך, עצור, דלג, חזור) בכל נקודה בסשן
 node tests/partial.test.mjs    # תשובה שנשמעה חלקית נשאלת שוב ולא נרשמת כשגויה
+node tests/version.test.mjs    # version.json תואם לגרסה ב-js/app.js (בדיקת העדכון האוטומטי)
 node tests/speech.test.cjs   # מודול הדיבור מול מנוע זיהוי מדומה בסגנון Safari (דורש Playwright)
 ```
 

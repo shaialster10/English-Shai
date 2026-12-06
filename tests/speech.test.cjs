@@ -167,6 +167,11 @@ const FAKES = () => {
   assert.equal(r.alts[0], 'deferred revenue');
   console.log('8 multi-result join OK');
 
+  // 8b. iPhone Hebrew dictation adds an invisible RLM (U+200F): removed from what the app receives.
+  r = await run([{ events: [{ t: 200, type: 'result', results: [['\u200Fחריגה בעלויות', true]] }, { t: 250, type: 'end' }] }], {});
+  assert.equal(r.alts[0], 'חריגה בעלויות');
+  console.log('8b RLM stripped OK');
+
   // 9. start() throws once (previous recognizer still closing): retried.
   r = await run([{ throwOnStart: true, events: [] }], { start: 1200 });
   assert.ok(['silence', 'error'].includes(r.kind));

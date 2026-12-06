@@ -146,4 +146,17 @@ cmd("I don't know", null, ['known', 'repeat', 'skip']);
 cmd('I was right', 'override', ['override', 'pause', 'finish']);
 cmd('צדקתי', 'override', ['override', 'pause', 'finish']);
 
+// iPhone Hebrew dictation puts an invisible right-to-left mark (U+200F) in front of the text.
+// Real transcripts from a drive log:
+he('\u200Fחריגה בעלויות', 'cost overrun', true);
+he('\u200Fחריגה', 'variance', true);
+he('\u200Fהוצאה שנצברה', 'accrual', true);
+he('\u200F\u200Fערבות ביצוע\u200F', 'performance bond', true);
+he('\u200Fמשהו אחר לגמרי', 'tender', false);
+en('\u200Eaccrual', 'accrual', true);
+cmd('\u200Fלא יודע', 'dontknow');
+cmd('\u200Fחזור', 'repeat');
+cmd('\u200Fצדקתי', 'override', ['override', 'pause', 'finish']);
+cmd('\u200Fהמשך', 'resume', ['resume', 'finish']);
+
 console.log(`text tests OK (${n} checks)`);

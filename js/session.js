@@ -192,6 +192,7 @@ export class Session {
       id: c.id, kind: c.kind, startedAt: c.startedAt, endedAt: now, activeMin: Math.round(c.activeMs / MIN),
       newWords: s.newWords, known: s.known, answered: s.answered, correct: s.correct, successPct: pct,
       stubborn, silences: s.silences, overrides: s.overrides, skips: s.skips, nextDue,
+      appVersion: this.appVersion || null,
     };
     this.p.sessions = [...(this.p.sessions || []), summary].slice(-100);
     this.p.current = null;

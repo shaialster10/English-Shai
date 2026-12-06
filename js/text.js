@@ -1,6 +1,11 @@
 // Lenient answer matching for short spoken answers (English and Hebrew)
 // and voice-command detection. Pure functions, no DOM.
 
+// Invisible direction / zero-width characters. iPhone Hebrew dictation puts U+200F (RLM) in front of
+// the text, which made correct answers and Hebrew commands fail to match.
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\u00AD\uFEFF]/g;
+export const stripInvisible = (s) => String(s || '').replace(INVISIBLE, '');
+
 export function lev(a, b) {
   if (a === b) return 0;
   if (!a.length) return b.length;
@@ -40,7 +45,7 @@ const EN_FILLER = new Set([
 ]);
 
 export function normEn(s) {
-  return String(s || '')
+  return stripInvisible(s)
     .toLowerCase()
     .replace(/[‘’ʼ]/g, "'")
     .replace(/&/g, ' and ')
@@ -170,7 +175,7 @@ export function matchEnglish(alts, item, bank) {
 const FINALS = { 'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ' };
 
 export function normHe(s) {
-  return String(s || '')
+  return stripInvisible(s)
     .replace(/[֑-ׇ]/g, '') // niqqud and cantillation
     .replace(/[ךםןףץ]/g, (c) => FINALS[c])
     .replace(/[׳״"'`.,;:!?()\-–—/]/g, ' ')

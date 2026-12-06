@@ -249,7 +249,9 @@ export function createSpeech(getSettings, hooks = {}) {
           for (let i = 0; i < e.results.length; i++) {
             const r = e.results[i];
             const a = r[k] || r[0];
-            if (a && a.transcript) s += (s ? ' ' : '') + a.transcript.trim();
+            // Drop invisible direction marks (iPhone Hebrew dictation adds U+200F).
+            const tx = a && a.transcript ? a.transcript.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\uFEFF]/g, '').trim() : '';
+            if (tx) s += (s ? ' ' : '') + tx;
           }
           s = s.trim();
           if (s && !out.includes(s)) out.push(s);

@@ -7,7 +7,7 @@ import { Scheduler, STAGES, STAGE_HE } from './scheduler.js';
 import { Session, greetingWord, localDay, decideKind } from './session.js';
 import { realClock, mockSpeech } from './mock.js';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0'; // keep in sync with version.json (tests/version.test.mjs checks)
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const MOCK = params.has('mock');
@@ -214,7 +214,7 @@ function showHome() {
 
 const ui = {
   status(s) { lastStatus = s; renderDrive(); },
-  log() {},
+  log() { saveDiag(); }, // keep the speech timeline even if the tab is closed mid-drive
   ended() {},
   settingsChanged(s) { saveSettings(s); },
   waitVisible() {
@@ -340,7 +340,7 @@ async function onStart() {
   const sp = MOCK
     ? mockSpeech({ clock, items, realtime: true, profile: { pauseSilent: params.has('pausewait') }, onEvent: (e) => { if (e.type === 'say') console.log('[say]', e.lang, e.t); else console.log('[hear]', e.text); } })
     : speech;
-  session = new Session({ items, sched, store, speech: sp, clock, ui, settings, sounds, greeted: !MOCK });
+  session = new Session({ items, sched, store, speech: sp, clock, ui, settings, sounds, greeted: !MOCK, appVersion: VERSION });
   window.__session = session;
   let summary = null;
   try {
@@ -501,6 +501,27 @@ function wire() {
   }
 }
 
+// ------------------------------------------------------------------ updates
+// Safari keeps an open tab on the old code for days. When a newer version is published, reload
+// (only on the home screen, never during a drive, and at most once per version to avoid loops).
+async function checkForUpdate() {
+  if (session || MOCK) return;
+  try {
+    const res = await fetch('version.json', { cache: 'no-store' });
+    if (!res.ok) return;
+    const { version } = await res.json();
+    if (!version || version === VERSION) return;
+    const key = 'english-drive.reloaded-for';
+    if (sessionStorage.getItem(key) === version) return;
+    sessionStorage.setItem(key, version);
+    location.reload();
+  } catch { /* offline: keep the current version */ }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !session) checkForUpdate();
+});
+
 async function main() {
   $('#version').textContent = VERSION;
   wire();
@@ -515,6 +536,7 @@ async function main() {
   $('#start').disabled = false;
   showHome();
   if ('serviceWorker' in navigator && !MOCK) navigator.serviceWorker.register('sw.js').catch(() => {});
+  checkForUpdate();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 }
 
